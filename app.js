@@ -18,21 +18,49 @@ function initApp() {
   const $ = id => document.getElementById(id);
   const TH = /[\u0E00-\u0E7F]/;
 
-  /* ---------- การ์ดทั้งหมด: คำหลัก + คำใน family (แยกเป็นการ์ดใหม่) ---------- */
+  /* ---------- การ์ดทั้งหมด: คำหลัก + คำใน family + คำพ้อง (≈) แยกเป็นใบๆ ---------- */
+  // "miscarriage (การแท้งลูก), give up" → [{w, note}]
+  function parseSyn(str) {
+    if (!str) return [];
+    const out = [], seen = new Set();
+    str.split(",").forEach(raw => {
+      const m = raw.match(/^\s*(.*?)\s*(?:\(([^)]*)\))?\s*$/);
+      const w = (m ? m[1] : raw).trim();
+      const note = m && m[2] ? m[2].trim() : "";
+      const k = w.toLowerCase();
+      if (!w || seen.has(k)) return;
+      seen.add(k); out.push({ w, note });
+    });
+    return out;
+  }
+
   const mainSet = new Set(words.map(x => x.w.toLowerCase()));
   const cards = [];
   {
-    const seenForm = new Set();
+    // คำที่ถูกจองไว้แล้ว (คำหลัก + ทุกคำใน family) กันไม่ให้ synonym ไปทำการ์ดซ้ำ
+    const reserved = new Set(mainSet);
+    words.forEach(x => familyOf(x).forEach(m => reserved.add(m.w.toLowerCase())));
+    const seen = new Set();
+    const blank = { forms: [], syn: "", ex: "", exTh: "" };
+
     words.forEach(x => {
-      cards.push({ ...x, id: x.w, isForm: false });
+      cards.push({ ...x, id: x.w, isForm: false, isSyn: false });
+
       familyOf(x).filter(m => !m.main).forEach(m => {
         const k = m.w.toLowerCase();
-        if (mainSet.has(k) || seenForm.has(k)) return;   // ข้ามคำที่เป็นการ์ดหลักอยู่แล้ว / ซ้ำ
-        seenForm.add(k);
-        cards.push({
-          id: x.w + ">" + m.w, w: m.w, pos: m.pos, th: m.th,
-          isForm: true, root: x, forms: [], syn: "", ex: "", exTh: ""
-        });
+        if (mainSet.has(k) || seen.has(k)) return;
+        seen.add(k);
+        cards.push({ ...blank, id: x.w + ">" + m.w, w: m.w, pos: m.pos, th: m.th,
+                     isForm: true, isSyn: false, root: x });
+      });
+
+      parseSyn(x.syn).forEach(sy => {
+        const k = sy.w.toLowerCase();
+        if (reserved.has(k) || seen.has(k)) return;
+        seen.add(k);
+        cards.push({ ...blank, id: x.w + "~" + sy.w, w: sy.w, pos: x.pos,
+                     th: TH.test(sy.note) ? sy.note : x.th,   // ถ้ามีคำแปลไทยในวงเล็บ ใช้ของมันเอง ไม่งั้นใช้ของคำหลัก
+                     isForm: false, isSyn: true, root: x });
       });
     });
   }
@@ -168,8 +196,16 @@ function initApp() {
     }
     const x = deck[idx];
     let back;
-    if (x.isForm) {
-      // การ์ดคำใน family: บอกว่ามาจากคำหลักไหน + โชว์ family ทั้งชุด
+    if (x.isSyn) {
+      // การ์ดคำพ้อง: บอกว่าเป็น ≈ ของคำหลักไหน + ตัวอย่างประโยคของคำหลัก
+      const r = x.root;
+      const sy = parseSyn(r.syn).map(s => s.w);
+      back = `<div class="big">${t(x.th)}</div>
+         <div class="syn">≈ คำพ้องของ <b>${r.w}</b> (${r.pos})${x.th !== r.th ? ` · ${t(r.th)}` : ""}</div>
+         <div class="syn">${sy.map(w => w.toLowerCase() === x.w.toLowerCase() ? `<b style="color:var(--txt);">${w}</b>` : w).join(", ")}</div>
+         <div class="ex">${r.ex}</div>
+         <div class="ext">${t(r.exTh)}</div>`;
+    } else if (x.isForm) {
       const r = x.root;
       back = `<div class="big">${t(x.th)}</div>
          <div class="syn">family ของ <b>${r.w}</b> (${r.pos}) ${t(r.th)}</div>
@@ -201,7 +237,7 @@ function initApp() {
 
   function newQ() {
     if (qMode === "family") return newFamQ();
-    if (qMode === "type") return newTypeQ();
+    if (qMode === "enth" || qMode === "then") return newTypeQ();
     const pool = words.filter(x => !cur || x.w !== cur.w);
     cur = pool[Math.floor(Math.random() * pool.length)];
     const choices = shuffle([cur, ...shuffle(words.filter(x => x.w !== cur.w)).slice(0, 3)]);
@@ -313,11 +349,13 @@ function initApp() {
     $("score").textContent = `คะแนน ${score} / ${total}`;
   };
 
-  /* ---------- ควิซแบบพิมพ์ (Active Recall) ---------- */
+  /* ---------- ควิซแบบพิมพ์ (Active Recall) ----------
+     enth = ถามอังกฤษ → พิมพ์ตอบไทย      then = ถามไทย → พิมพ์ตอบอังกฤษ
+     มีแค่ช่องพิมพ์ ไม่มีตัวเลือก */
   const esc = x => String(x).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const normAns = x => x.trim().toLowerCase().replace(/\s+/g, " ");
 
-  // ระยะแก้ไข (Levenshtein) ใช้บอกว่า "เกือบถูก" เวลาสะกดผิดนิดเดียว
+  // ระยะแก้ไข (Levenshtein) ใช้บอกว่า "เกือบถูก" เวลาสะกดอังกฤษผิดนิดเดียว
   function editDist(a, b) {
     const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
     for (let j = 1; j <= b.length; j++) d[0][j] = j;
@@ -328,70 +366,115 @@ function initApp() {
     return d[a.length][b.length];
   }
 
+  // ---- ตรวจคำตอบภาษาไทย: คำแปลมักมีหลายความหมายคั่นด้วยช่องว่าง รับถ้าตรงกับความหมายใดความหมายหนึ่ง ----
+  const thNorm = x => x.replace(/[\s\u200b≠()（）]+/g, "");
+  function thTokens(th) {
+    const out = new Set();
+    const add = x => { const n = thNorm(x); if (n) out.add(n); };
+    th.split(/≠|\s+/).forEach(part => {
+      add(part);                              // ความ(ไม่)ถูกต้อง → ความไม่ถูกต้อง
+      add(part.replace(/\([^)]*\)/g, ""));    //                 → ความถูกต้อง
+    });
+    add(th);                                  // พิมพ์ทุกความหมายต่อกันก็รับ
+    return [...out];
+  }
+  function thMatch(input, th) {
+    const u = thNorm(input);
+    if (u.length < 2) return false;
+    return thTokens(th).some(k =>
+      k === u ||
+      (k.length >= 4 && u.includes(k)) ||                          // พิมพ์เกินมา เช่น "การละทิ้งไว้"
+      (u.length >= 3 && k.includes(u) && u.length >= k.length * 0.7) // พิมพ์ขาดนิดหน่อย
+    );
+  }
+
   function newTypeQ() {
+    const dir = qMode;
     const pool = cards.filter(c => !cur || c.id !== cur.w);
     const c = pool[Math.floor(Math.random() * pool.length)];
-    const root = c.isForm ? c.root : c;
-    // คำที่ยอมรับ: การ์ดตัวเอง + รูปอื่นใน family เดียวกันที่ชนิดคำและคำแปลเหมือนกัน (เช่น able ≠ unable)
-    const accepted = c.isForm
-      ? cards.filter(o => o.isForm && o.root === c.root && o.pos === c.pos && o.th === c.th).map(o => o.w)
-      : [c.w];
-    const prompt = c.isForm
-      ? `พิมพ์รูป (${c.pos}) ของ <b style="color:var(--accent);">${root.w}</b> ที่แปลว่า<br>“${c.th}”`
-      : `พิมพ์คำอังกฤษที่แปลว่า<br>“${c.th}” (${c.pos})`;
+    const root = c.root || c;
+    const synWords = parseSyn(root.syn).map(s => s.w);
+    let html, accEn = [], thSrc = [];
 
-    cur = { w: c.id, typ: { c, root, accepted, hinted: false, done: false } };
+    if (dir === "enth") {
+      thSrc = c.isSyn && c.th !== root.th ? [c.th, root.th] : [c.th];
+      html = `คำนี้แปลว่าอะไร? <span style="color:var(--dim);font-size:.85rem;">(พิมพ์ภาษาไทย)</span>
+              <div style="font-size:1.6rem;font-weight:700;margin-top:8px;">${c.w}
+              <small style="font-size:.9rem;font-weight:400;color:var(--dim);">(${c.pos})</small></div>`;
+    } else if (c.isSyn) {
+      accEn = synWords;
+      html = `พิมพ์คำอังกฤษที่ <b>พ้องความหมาย (≈)</b> กับ
+              <b style="color:var(--accent);">${root.w}</b> สัก 1 คำ
+              <div style="color:var(--dim);font-size:.9rem;margin-top:6px;">“${root.th}” (${root.pos})</div>`;
+    } else if (c.isForm) {
+      accEn = cards.filter(o => o.isForm && o.root === c.root && o.pos === c.pos && o.th === c.th).map(o => o.w);
+      html = `พิมพ์คำอังกฤษ <span style="color:var(--dim);font-size:.85rem;">(ภาษาอังกฤษ)</span><br>
+              รูป (${c.pos}) ของ <b style="color:var(--accent);">${root.w}</b> ที่แปลว่า
+              <div style="color:var(--dim);font-size:.95rem;margin-top:6px;">“${c.th}”</div>`;
+    } else {
+      accEn = cards.filter(o => !o.isForm && !o.isSyn && o.pos === c.pos && o.th === c.th).map(o => o.w);
+      html = `พิมพ์คำอังกฤษที่แปลว่า <span style="color:var(--dim);font-size:.85rem;">(ภาษาอังกฤษ)</span>
+              <div style="font-size:1.25rem;font-weight:600;margin-top:8px;">“${c.th}” (${c.pos})</div>`;
+    }
+
+    cur = { w: c.id, typ: { dir, c, root, accEn, thSrc, synWords, done: false } };
     $("qbox").innerHTML =
-      `<div class="qtext">${prompt}</div>
+      `<div class="qtext">${html}</div>
        <input id="tin" type="text" autocomplete="off" autocapitalize="off" autocorrect="off"
               spellcheck="false" placeholder="พิมพ์คำตอบ…" onkeydown="if(event.key==='Enter')checkType()">
-       <div id="thint" class="muted" style="min-height:1.4em;margin-top:6px;"></div>
        <div class="row">
-         <button id="bhint" class="ghost" onclick="hintType()">💡 ใบ้</button>
+         <button id="bskip" class="ghost" onclick="checkType(true)">ไม่รู้</button>
          <button id="bchk" class="primary" onclick="checkType()">ตรวจคำตอบ</button>
        </div>`;
     $("score").textContent = `คะแนน ${score} / ${total}`;
     const el = $("tin"); if (el && el.focus) el.focus();
   }
 
-  window.hintType = function () {
-    const q = cur && cur.typ; if (!q || q.done) return;
-    q.hinted = true;
-    const w = q.c.w;
-    $("thint").textContent = `${w[0]} ${"_ ".repeat(w.length - 1).trim()}  (${w.length} ตัวอักษร) · ใช้ใบ้แล้วจะไม่นับคะแนน`;
-  };
-
-  window.checkType = function () {
+  window.checkType = function (giveUp) {
     const q = cur && cur.typ; if (!q || q.done) return;
     const input = $("tin");
-    const val = normAns(input.value);
-    if (!val) return;
+    const raw = input.value.trim();
+    if (!giveUp && !raw) return;
     q.done = true; total++;
 
-    const ok = q.accepted.some(a => normAns(a) === val);
-    const close = !ok && q.accepted.some(a => editDist(normAns(a), val) <= 1);
-    if (ok && !q.hinted) score++;
+    let ok = false, close = false;
+    if (!giveUp) {
+      if (q.dir === "enth") {
+        ok = q.thSrc.some(th => thMatch(raw, th));
+      } else {
+        const val = normAns(raw);
+        ok = q.accEn.some(a => normAns(a) === val);
+        close = !ok && q.accEn.some(a => editDist(normAns(a), val) <= 1);
+      }
+    }
+    if (ok) score++;
 
     input.disabled = true;
-    $("bchk").disabled = true; $("bhint").disabled = true;
+    $("bchk").disabled = true; $("bskip").disabled = true;
+
+    const answerTxt = q.dir === "enth"
+      ? q.thSrc[0] + (q.thSrc[1] ? ` (≈ ${q.root.w}: ${q.thSrc[1]})` : "")
+      : q.accEn.slice(0, 8).join(" / ");
 
     const msg = ok
-      ? `<div style="color:var(--ok);font-weight:600;">✓ ถูกต้อง${q.hinted ? " <span style='font-weight:400'>(ใช้ใบ้ จึงไม่นับคะแนน)</span>" : ""}</div>`
-      : `<div style="color:var(--bad);font-weight:600;">✗ ${close ? "เกือบถูก สะกดผิดนิดเดียว" : "ยังไม่ถูก"}</div>
-         <div>คุณพิมพ์: ${esc(input.value.trim())}</div>
-         <div>คำตอบ: <b style="color:var(--txt);">${q.accepted.join(" / ")}</b></div>`;
+      ? `<div style="color:var(--ok);font-weight:600;">✓ ถูกต้อง</div>
+         <div>คำตอบเต็ม: <b style="color:var(--txt);">${answerTxt}</b></div>`
+      : `<div style="color:var(--bad);font-weight:600;">✗ ${giveUp ? "เฉลย" : close ? "เกือบถูก สะกดผิดนิดเดียว" : "ยังไม่ถูก"}</div>
+         ${giveUp ? "" : `<div>คุณพิมพ์: ${esc(raw)}</div>`}
+         <div>คำตอบ: <b style="color:var(--txt);">${answerTxt}</b></div>`;
 
+    const r = q.root, fam = familyOf(r);
     $("qbox").insertAdjacentHTML("beforeend", `
       <div style="text-align:left; padding:14px 16px; background:var(--panel);
                   border:1px solid var(--line); border-radius:12px; margin-top:12px;
                   font-size:.95rem; line-height:1.7;">
         ${msg}
-        <div style="color:var(--dim); font-size:.88rem; margin:10px 0 4px;">
-          Family ของ <b>${q.root.w}</b>:
+        <div style="color:var(--dim); font-size:.88rem; margin-top:10px;">
+          <b>${r.w}</b> (${r.pos}) ${t(r.th)}
         </div>
-        <ul class="forms" style="margin:0; padding-left:18px; color:var(--dim); font-size:.88rem;">
-          ${familyOf(q.root).map(m => famLine(m, q.accepted.some(a => a.toLowerCase() === m.w.toLowerCase()))).join("")}
-        </ul>
+        ${q.synWords.length ? `<div style="color:var(--dim); font-size:.88rem;">≈ ${q.synWords.join(", ")}</div>` : ""}
+        ${fam.length > 1 ? `<ul class="forms" style="margin:6px 0 0; padding-left:18px; color:var(--dim); font-size:.88rem;">
+          ${fam.map(m => famLine(m, m.w.toLowerCase() === q.c.w.toLowerCase())).join("")}</ul>` : ""}
       </div>
       <div class="row"><button class="primary" onclick="newQ()">ข้อต่อไป ▶</button></div>`);
     $("score").textContent = `คะแนน ${score} / ${total}`;
