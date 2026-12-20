@@ -94,3 +94,11 @@ input[type=search]::placeholder{color:var(--dim)}
 /* ซ่อนคำแปลไทย = เบลอ แตะเพื่อดู */
 .nothai .t{filter:blur(6px);cursor:pointer;transition:filter .2s;user-select:none}
 .nothai .t:hover,.nothai .t:active{filter:none}
+
+/* แฟลชการ์ด: แสดง word family ด้านหลังการ์ด */
+#card ul.forms{margin:12px 0 0;padding-left:18px;color:var(--dim);font-size:.85rem;text-align:left;list-style:disc}
+#card ul.forms li{margin-bottom:2px}
+
+/* ควิซ: ปุ่มเลือกโหมด */
+#qmode{margin-bottom:6px}
+#qmode button.on{border-color:var(--accent);color:var(--accent)}

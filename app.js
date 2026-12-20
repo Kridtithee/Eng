@@ -152,13 +152,24 @@ function initApp() {
       ? `<div class="big">${t(x.th)}</div>
          <div class="syn">≈ ${tSyn(x.syn)}</div>
          <div class="ex">${x.ex}</div>
-         <div class="ext">${t(x.exTh)}</div>`
+         <div class="ext">${t(x.exTh)}</div>
+         ${x.forms.length ? `<ul class="forms">${x.forms.map(f => `<li>${tForm(f)}</li>`).join("")}</ul>` : ""}`
       : `<div class="big">${x.w}</div><small>(${x.pos})</small>`;
     $("pos").textContent = `${idx + 1} / ${deck.length}`;
   }
 
   /* ---------- ควิซ ---------- */
+  let qMode = "meaning";   // "meaning" = ความหมาย, "family" = word family
+
+  window.setQMode = function (m) {
+    qMode = m;
+    score = 0; total = 0; cur = null;
+    document.querySelectorAll("#qmode button").forEach(b => b.classList.toggle("on", b.dataset.m === m));
+    newQ();
+  };
+
   function newQ() {
+    if (qMode === "family") return newFamQ();
     const pool = words.filter(x => !cur || x.w !== cur.w);
     cur = pool[Math.floor(Math.random() * pool.length)];
     const choices = shuffle([cur, ...shuffle(words.filter(x => x.w !== cur.w)).slice(0, 3)]);
@@ -171,204 +182,228 @@ function initApp() {
   }
   window.newQ = newQ;
 
+  // ควิซ Family: สุ่ม 2 แบบ
+  //  A) เห็นคำที่แตกออกมา (เช่น abolition) → ตอบว่าเป็น family ของคำหลักไหน
+  //  B) เห็นคำหลัก + ชนิดคำ (เช่น abolish → n.) → ตอบว่ารูปนั้นคือคำไหน
+  function newFamQ() {
+    const fams = words.map(x => ({ x, fam: familyOf(x) })).filter(o => o.fam.length >= 2);
+
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const pool = fams.filter(o => !cur || o.x.w !== cur.w);
+      if (!pool.length) break;
+      const pick = shuffle(pool)[0];
+      const forms = pick.fam.filter(m => !m.main);
+      const inFam = w => pick.fam.some(p => sharesRoot(p.w, w));
+      let q = null;
+
+      if (Math.random() < 0.5) {
+        // A) form → คำหลัก
+        const f = shuffle(forms)[0];
+        const ds = shuffle(words.filter(o =>
+          o.w !== pick.x.w && !inFam(o.w) &&
+          !familyOf(o).some(m => m.w.toLowerCase() === f.w.toLowerCase())
+        )).slice(0, 3);
+        if (ds.length < 3) continue;
+        q = {
+          html: `<b style="color:var(--accent);">${f.w}</b> (${f.pos}) เป็นคำใน family ของคำไหน?`,
+          answer: pick.x.w, f,
+          options: shuffle([pick.x.w, ...ds.map(o => o.w)])
+        };
+      } else {
+        // B) คำหลัก + ชนิดคำ → form (ใช้เฉพาะชนิดคำที่มี form เดียว กันคำตอบซ้ำ)
+        const cnt = {};
+        forms.forEach(m => cnt[m.pos] = (cnt[m.pos] || 0) + 1);
+        const uniq = forms.filter(m => cnt[m.pos] === 1);
+        if (!uniq.length) continue;
+        const f = shuffle(uniq)[0];
+        const seen = new Set([f.w.toLowerCase()]);
+        const ds = shuffle(
+          words.filter(o => o.w !== pick.x.w && !inFam(o.w))
+            .flatMap(familyOf)
+            .filter(m => m.pos === f.pos && !inFam(m.w))
+        ).filter(m => {
+          const k = m.w.toLowerCase();
+          if (seen.has(k)) return false;
+          seen.add(k); return true;
+        }).slice(0, 3);
+        if (ds.length < 3) continue;
+        q = {
+          html: `รูป (${f.pos}) ของ <b style="color:var(--accent);">${pick.x.w}</b> คือคำไหน?`,
+          answer: f.w, f,
+          options: shuffle([f.w, ...ds.map(m => m.w)])
+        };
+      }
+
+      cur = { w: pick.x.w, fam: { ...q, family: pick.fam } };
+      $("qbox").innerHTML =
+        `<div class="qtext">${q.html}</div>` +
+        q.options.map(o =>
+          `<button class="opt" data-w="${o}" onclick="answer(this)">${o}</button>`
+        ).join("");
+      $("score").textContent = `คะแนน ${score} / ${total}`;
+      return;
+    }
+
+    $("qbox").innerHTML = `<p class="muted">สร้างโจทย์ไม่สำเร็จ ลองกดใหม่อีกครั้ง</p>
+      <div class="row"><button class="primary" onclick="newQ()">ลองใหม่ ▶</button></div>`;
+  }
+
   window.answer = function (btn) {
     const w = btn.dataset.w;
     total++;
-    const right = w === cur.w;
+    const correct = cur.fam ? cur.fam.answer : cur.w;
+    const right = w === correct;
     if (right) score++;
-    document.querySelectorAll(".opt").forEach(b => {
+    document.querySelectorAll("#qbox .opt").forEach(b => {
       b.disabled = true;
-      if (b.dataset.w === cur.w) b.classList.add("ok");
+      if (b.dataset.w === correct) b.classList.add("ok");
     });
     if (!right) btn.classList.add("bad");
+
+    if (cur.fam) {
+      // เฉลย: แสดง family ทั้งชุด พร้อมคำที่ถามเป็นตัวเด่น
+      const hl = cur.fam.f.w.toLowerCase();
+      $("qbox").insertAdjacentHTML("beforeend", `
+        <div style="text-align:left; padding:14px 16px; background:var(--panel);
+                    border:1px solid var(--line); border-radius:12px; margin-top:12px;
+                    font-size:.95rem; line-height:1.7;">
+          <div style="color:var(--dim); font-size:.88rem; margin-bottom:4px;">
+            Family ของ <b>${cur.w}</b>:
+          </div>
+          <ul class="forms" style="margin:0; padding-left:18px; color:var(--dim); font-size:.88rem;">
+            ${cur.fam.family.map(m => famLine(m, m.w.toLowerCase() === hl)).join("")}
+          </ul>
+        </div>`);
+    }
+
     $("qbox").insertAdjacentHTML("beforeend",
       `<div class="row"><button class="primary" onclick="newQ()">ข้อต่อไป ▶</button></div>`);
     $("score").textContent = `คะแนน ${score} / ${total}`;
   };
 
-  /* ---------- หาคำต่าง (Family-based) ---------- */
+  /* ---------- หาคำต่าง (Word family) ---------- */
 
-  // แปลง syn string → array ของคำเดี่ยว (ตัดวงเล็บ, dedupe case-insensitive)
-  function cleanSyn(str) {
-    if (!str) return [];
+  // แปลง "abandonment (n.) การละทิ้ง" → [{w, pos, th}]
+  // รองรับรูปแบบคู่ตรงข้าม "able ≠ unable (adj.) สามารถ ≠ ไม่สามารถ" → แตกเป็น 2 คำ
+  function parseForm(f) {
+    const m = f.match(/^(.+?)\s*\(([^)]*)\)\s*(.*)$/);
+    if (!m) return [];
+    return m[1].split("≠").map(s => s.trim()).filter(Boolean)
+      .map(w => ({ w, pos: m[2], th: m[3] }));
+  }
+
+  // สมาชิกทั้งหมดใน family: คำหลัก + ทุก form (ตัดคำซ้ำแบบ case-insensitive)
+  function familyOf(x) {
     const seen = new Set();
     const out = [];
-    str.replace(/\([^)]*\)/g, "").split(",").forEach(s => {
-      const orig = s.trim();
-      const k = orig.toLowerCase();
-      if (k && !seen.has(k)) { seen.add(k); out.push(orig); }
-    });
+    [{ w: x.w, pos: x.pos, th: x.th, main: true }, ...x.forms.flatMap(parseForm)]
+      .forEach(m => {
+        const k = m.w.toLowerCase();
+        if (!seen.has(k)) { seen.add(k); out.push(m); }
+      });
     return out;
   }
 
+  // คำสองคำขึ้นต้นเหมือนกันตั้งแต่ 5 ตัวอักษร → ถือว่าอาจเป็นรากเดียวกัน (กันตัวเลือกกำกวม)
+  function sharesRoot(a, b) {
+    a = a.toLowerCase(); b = b.toLowerCase();
+    if (a === b) return true;
+    const n = Math.min(a.length, b.length);
+    let i = 0;
+    while (i < n && a[i] === b[i]) i++;
+    return i >= 5;
+  }
+
   function newOdd() {
-    // ลองสูงสุด 20 ครั้งเพื่อให้ได้ชุดที่สมบูรณ์
-    for (let attempt = 0; attempt < 20; attempt++) {
-      const candidates = words.filter(x =>
-        cleanSyn(x.syn).length >= 2 &&
-        (!oddCur || x.w !== oddCur.target.w)
-      );
-      if (!candidates.length) break;
+    // ต้องมีสมาชิก family อย่างน้อย 3 คำ (คำหลัก + form อีก 2)
+    const fams = words.map(x => ({ x, fam: familyOf(x) })).filter(o => o.fam.length >= 3);
 
-      const target = shuffle(candidates)[0];
-      const targetSyns = cleanSyn(target.syn);
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const pool = fams.filter(o => !oddCur || o.x.w !== oddCur.target.w);
+      if (!pool.length) break;
+      const pick = shuffle(pool)[0];
+      const shown = shuffle(pick.fam).slice(0, 3);   // 3 คำที่อยู่ family เดียวกัน
 
-      // 2 family words จาก syn ของ target
-      const familyWords = shuffle(targetSyns).slice(0, 2);
-
-      // set คำที่ห้ามซ้ำ (lowercase)
-      const excluded = new Set([
-        target.w.toLowerCase(),
-        ...targetSyns.map(s => s.toLowerCase()),
-        ...familyWords.map(s => s.toLowerCase())
-      ]);
-
-      // หาคำต่างจากคำอื่น
-      let oddWord = null, oddSource = null, oddIsSyn = false;
-      const others = shuffle(words.filter(x => x.w !== target.w));
-
-      for (const o of others) {
-        // ลอง syn ของ o ก่อน (ตรงตามโจทย์)
-        const validSyns = cleanSyn(o.syn).filter(s => !excluded.has(s.toLowerCase()));
-        if (validSyns.length) {
-          oddWord = shuffle(validSyns)[0];
-          oddSource = o;
-          oddIsSyn = true;
-          break;
-        }
-        // ถ้าไม่มี syn ที่ใช้ได้ ลองใช้ตัว o.w เอง
-        if (!excluded.has(o.w.toLowerCase())) {
-          oddWord = o.w;
-          oddSource = o;
-          oddIsSyn = false;
-          break;
-        }
+      // หาคำต่างจาก family อื่น โดยไม่มีรากซ้ำกับ family ที่เลือก
+      let odd = null, oddSource = null;
+      for (const o of shuffle(words.filter(x => x.w !== pick.x.w))) {
+        const cands = familyOf(o).filter(m => !pick.fam.some(p => sharesRoot(p.w, m.w)));
+        if (cands.length) { odd = shuffle(cands)[0]; oddSource = o; break; }
       }
-
-      if (!oddWord) continue;
-
-      // ประกอบ 4 ตัวเลือก
-      const rawOptions = [
-        { text: target.w,    type: 'target' },
-        { text: familyWords[0], type: 'family' },
-        { text: familyWords[1], type: 'family' },
-        { text: oddWord,      type: 'odd' }
-      ];
-
-      // dedupe (case-insensitive) + ต้องได้ครบ 4
-      const seen = new Set();
-      const options = rawOptions.filter(o => {
-        const k = o.text.toLowerCase();
-        if (seen.has(k)) return false;
-        seen.add(k);
-        return true;
-      });
-
-      if (options.length !== 4) continue; // ลองใหม่
+      if (!odd) continue;
 
       oddCur = {
-        target,
-        familyWords,
-        oddWord,
+        target: pick.x,
+        family: pick.fam,
+        shown,
+        odd,
         oddSource,
-        oddIsSyn,
-        options: shuffle(options),
+        options: shuffle([
+          ...shown.map(m => ({ text: m.w, type: "family" })),
+          { text: odd.w, type: "odd" }
+        ]),
         answered: false
       };
       renderOdd();
       return;
     }
 
-    // fallback: สุ่ม 4 คำจากคลัง
-    const four = shuffle(words).slice(0, 4);
-    oddCur = {
-      target: four[0],
-      familyWords: [four[1].w, four[2].w],
-      oddWord: four[3].w,
-      oddSource: four[3],
-      oddIsSyn: false,
-      options: shuffle([
-        { text: four[0].w, type: 'target' },
-        { text: four[1].w, type: 'family' },
-        { text: four[2].w, type: 'family' },
-        { text: four[3].w, type: 'odd' }
-      ]),
-      answered: false,
-      isFallback: true
-    };
-    renderOdd();
+    $("oddbox").innerHTML = `<p class="muted">สร้างโจทย์ไม่สำเร็จ ลองกดใหม่อีกครั้ง</p>
+      <div class="row"><button class="primary" onclick="newOdd()">ลองใหม่ ▶</button></div>`;
   }
   window.newOdd = newOdd;
 
   function renderOdd() {
     if (!oddCur) return;
-
-    const html =
-      `<div class="qtext">
-         คำไหน <b>ไม่เข้าพวก</b> กับคำว่า
-         <span style="color:var(--accent);">"${oddCur.target.w}"</span>?
-       </div>` +
+    $("oddbox").innerHTML =
+      `<div class="qtext">คำไหน <b>ไม่ได้อยู่ใน word family เดียวกัน</b> กับคำอื่น?</div>` +
       oddCur.options.map(o =>
         `<button class="opt" data-w="${o.text}" data-type="${o.type}" onclick="answerOdd(this)">${o.text}</button>`
       ).join("");
-
-    $("oddbox").innerHTML = html;
     $("oddScore").textContent = `คะแนน ${oddScore} / ${oddTotal}`;
   }
+
+  const famLine = (m, hl) =>
+    `<li${hl ? ' style="color:var(--txt);"' : ""}><b>${m.w}</b> (${m.pos}) ${t(m.th)}</li>`;
 
   window.answerOdd = function (btn) {
     if (!oddCur || oddCur.answered) return;
     oddCur.answered = true;
 
-    const pickedType = btn.dataset.type;
-    const isCorrect = pickedType === 'odd';
-
+    const isCorrect = btn.dataset.type === "odd";
     oddTotal++;
     if (isCorrect) oddScore++;
 
     document.querySelectorAll("#oddbox .opt").forEach(b => {
       b.disabled = true;
-      if (b.dataset.type === 'odd') b.classList.add("ok");
+      if (b.dataset.type === "odd") b.classList.add("ok");
       else if (b === btn) b.classList.add("bad");
     });
 
-    // สร้างคำอธิบายเฉลย
-    const tgt = oddCur.target;
-    const fam = oddCur.familyWords;
-    const oddW = oddCur.oddWord;
-    const oddSrc = oddCur.oddSource;
-
-    // คำแปลของ oddWord — อ้างอิง context ให้ถูกต้อง
-    let oddExplain;
-    if (oddCur.oddIsSyn) {
-      oddExplain = `<b style="color:var(--txt);">${oddW}</b> — เป็นคำพ้องของ
-        <b>${oddSrc.w}</b> (${t(oddSrc.th)})`;
-    } else {
-      oddExplain = `<b style="color:var(--txt);">${oddW}</b> — แปลว่า ${t(oddSrc.th)}`;
-    }
+    const c = oddCur;
+    const shownSet = new Set(c.shown.map(m => m.w.toLowerCase()));
 
     const explanation = `
       <div style="text-align:left; padding:14px 16px; background:var(--panel);
                   border:1px solid var(--line); border-radius:12px; margin-top:12px;
                   font-size:.95rem; line-height:1.7;">
         <div style="color:var(--ok); font-weight:600; margin-bottom:8px;">
-          ✓ คำตอบที่ถูก: ${oddW}
+          ✓ คำที่ไม่เข้าพวก: ${c.odd.w}
         </div>
-        <div style="color:var(--dim); font-size:.88rem; margin-bottom:6px;">
-          <b>${tgt.w}</b> ${t(tgt.th)}
+        <div style="color:var(--dim); font-size:.88rem; margin-bottom:4px;">
+          ${c.odd.w} (${c.odd.pos}) ${t(c.odd.th)} — อยู่ใน family ของ <b>${c.oddSource.w}</b>
         </div>
-        <div style="color:var(--dim); font-size:.88rem; margin-bottom:8px;">
-          ${fam.join(", ")} เป็นคำพ้องความหมาย (synonyms) ของ <b>${tgt.w}</b>
+        <div style="color:var(--dim); font-size:.88rem; margin:10px 0 4px;">
+          อีก 3 คำเป็น family ของ <b>${c.target.w}</b> (${t(c.target.th)}):
         </div>
-        <div style="color:var(--dim); font-size:.88rem;">
-          ส่วน ${oddExplain} → ไม่เข้าพวก
-        </div>
+        <ul class="forms" style="margin:0; padding-left:18px; color:var(--dim); font-size:.88rem;">
+          ${c.family.map(m => famLine(m, shownSet.has(m.w.toLowerCase()))).join("")}
+        </ul>
       </div>`;
 
     $("oddbox").insertAdjacentHTML("beforeend", explanation);
     $("oddbox").insertAdjacentHTML("beforeend",
       `<div class="row"><button class="primary" onclick="newOdd()">ข้อต่อไป ▶</button></div>`);
-
     $("oddScore").textContent = `คะแนน ${oddScore} / ${oddTotal}`;
   };
 
