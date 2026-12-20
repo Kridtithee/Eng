@@ -18,6 +18,25 @@ function initApp() {
   const $ = id => document.getElementById(id);
   const TH = /[\u0E00-\u0E7F]/;
 
+  /* ---------- การ์ดทั้งหมด: คำหลัก + คำใน family (แยกเป็นการ์ดใหม่) ---------- */
+  const mainSet = new Set(words.map(x => x.w.toLowerCase()));
+  const cards = [];
+  {
+    const seenForm = new Set();
+    words.forEach(x => {
+      cards.push({ ...x, id: x.w, isForm: false });
+      familyOf(x).filter(m => !m.main).forEach(m => {
+        const k = m.w.toLowerCase();
+        if (mainSet.has(k) || seenForm.has(k)) return;   // ข้ามคำที่เป็นการ์ดหลักอยู่แล้ว / ซ้ำ
+        seenForm.add(k);
+        cards.push({
+          id: x.w + ">" + m.w, w: m.w, pos: m.pos, th: m.th,
+          isForm: true, root: x, forms: [], syn: "", ex: "", exTh: ""
+        });
+      });
+    });
+  }
+
   /* ---------- localStorage ---------- */
   const load = (k, d) => {
     try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; }
@@ -27,7 +46,7 @@ function initApp() {
 
   let known = load("known", []);
   if (!Array.isArray(known)) known = [];
-  known = known.filter(x => typeof x === "string" && words.some(w => w.w === x));
+  known = known.filter(x => typeof x === "string" && cards.some(c => c.id === x));
   const isKnown = w => known.includes(w);
   const saveKnown = () => store("known", known);
 
@@ -100,21 +119,21 @@ function initApp() {
     const items = words.filter(x =>
       (!hide || !isKnown(x.w)) &&
       [x.w, x.th, x.syn, ...x.forms].join(" ").toLowerCase().includes(q));
-    $("count").textContent = `แสดง ${items.length}/${words.length} คำ · จำได้แล้ว ${known.length}`;
+    $("count").textContent = `แสดง ${items.length}/${words.length} คำ · จำได้แล้ว ${known.filter(k => words.some(w => w.w === k)).length}`;
     $("listbox").innerHTML = items.map(itemHTML).join("") || `<p class="muted">ไม่พบคำ</p>`;
   }
 
   /* ---------- แฟลชการ์ด ---------- */
   function buildDeck() {
-    let d = words.filter(x => !hide || !isKnown(x.w));
-    if (order) d = order.map(w => d.find(x => x.w === w)).filter(Boolean);
+    let d = cards.filter(x => !hide || !isKnown(x.id));
+    if (order) d = order.map(id => d.find(x => x.id === id)).filter(Boolean);
     deck = d;
     if (idx >= deck.length) idx = 0;
     renderCards();
   }
 
   window.shuffleDeck = function () {
-    order = shuffle(words).map(x => x.w);
+    order = shuffle(cards).map(x => x.id);
     idx = 0; flipped = false;
     buildDeck();
   };
@@ -134,7 +153,7 @@ function initApp() {
 
   window.markCurrent = function () {
     if (!deck.length) return;
-    const w = deck[idx].w;
+    const w = deck[idx].id;
     if (!isKnown(w)) { known.push(w); saveKnown(); }
     if (!hide) idx = (idx + 1) % deck.length;
     flipped = false;
@@ -148,12 +167,24 @@ function initApp() {
       return;
     }
     const x = deck[idx];
-    $("card").innerHTML = flipped
-      ? `<div class="big">${t(x.th)}</div>
+    let back;
+    if (x.isForm) {
+      // การ์ดคำใน family: บอกว่ามาจากคำหลักไหน + โชว์ family ทั้งชุด
+      const r = x.root;
+      back = `<div class="big">${t(x.th)}</div>
+         <div class="syn">family ของ <b>${r.w}</b> (${r.pos}) ${t(r.th)}</div>
+         <ul class="forms">${familyOf(r).map(m =>
+           `<li${m.w.toLowerCase() === x.w.toLowerCase() ? ' style="color:var(--txt);"' : ""}><b>${m.w}</b> (${m.pos}) ${t(m.th)}</li>`
+         ).join("")}</ul>`;
+    } else {
+      back = `<div class="big">${t(x.th)}</div>
          <div class="syn">≈ ${tSyn(x.syn)}</div>
          <div class="ex">${x.ex}</div>
          <div class="ext">${t(x.exTh)}</div>
-         ${x.forms.length ? `<ul class="forms">${x.forms.map(f => `<li>${tForm(f)}</li>`).join("")}</ul>` : ""}`
+         ${x.forms.length ? `<ul class="forms">${x.forms.map(f => `<li>${tForm(f)}</li>`).join("")}</ul>` : ""}`;
+    }
+    $("card").innerHTML = flipped
+      ? back
       : `<div class="big">${x.w}</div><small>(${x.pos})</small>`;
     $("pos").textContent = `${idx + 1} / ${deck.length}`;
   }
@@ -170,6 +201,7 @@ function initApp() {
 
   function newQ() {
     if (qMode === "family") return newFamQ();
+    if (qMode === "type") return newTypeQ();
     const pool = words.filter(x => !cur || x.w !== cur.w);
     cur = pool[Math.floor(Math.random() * pool.length)];
     const choices = shuffle([cur, ...shuffle(words.filter(x => x.w !== cur.w)).slice(0, 3)]);
@@ -278,6 +310,90 @@ function initApp() {
 
     $("qbox").insertAdjacentHTML("beforeend",
       `<div class="row"><button class="primary" onclick="newQ()">ข้อต่อไป ▶</button></div>`);
+    $("score").textContent = `คะแนน ${score} / ${total}`;
+  };
+
+  /* ---------- ควิซแบบพิมพ์ (Active Recall) ---------- */
+  const esc = x => String(x).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const normAns = x => x.trim().toLowerCase().replace(/\s+/g, " ");
+
+  // ระยะแก้ไข (Levenshtein) ใช้บอกว่า "เกือบถูก" เวลาสะกดผิดนิดเดียว
+  function editDist(a, b) {
+    const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+    for (let j = 1; j <= b.length; j++) d[0][j] = j;
+    for (let i = 1; i <= a.length; i++)
+      for (let j = 1; j <= b.length; j++)
+        d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1,
+                           d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    return d[a.length][b.length];
+  }
+
+  function newTypeQ() {
+    const pool = cards.filter(c => !cur || c.id !== cur.w);
+    const c = pool[Math.floor(Math.random() * pool.length)];
+    const root = c.isForm ? c.root : c;
+    // คำที่ยอมรับ: การ์ดตัวเอง + รูปอื่นใน family เดียวกันที่ชนิดคำและคำแปลเหมือนกัน (เช่น able ≠ unable)
+    const accepted = c.isForm
+      ? cards.filter(o => o.isForm && o.root === c.root && o.pos === c.pos && o.th === c.th).map(o => o.w)
+      : [c.w];
+    const prompt = c.isForm
+      ? `พิมพ์รูป (${c.pos}) ของ <b style="color:var(--accent);">${root.w}</b> ที่แปลว่า<br>“${c.th}”`
+      : `พิมพ์คำอังกฤษที่แปลว่า<br>“${c.th}” (${c.pos})`;
+
+    cur = { w: c.id, typ: { c, root, accepted, hinted: false, done: false } };
+    $("qbox").innerHTML =
+      `<div class="qtext">${prompt}</div>
+       <input id="tin" type="text" autocomplete="off" autocapitalize="off" autocorrect="off"
+              spellcheck="false" placeholder="พิมพ์คำตอบ…" onkeydown="if(event.key==='Enter')checkType()">
+       <div id="thint" class="muted" style="min-height:1.4em;margin-top:6px;"></div>
+       <div class="row">
+         <button id="bhint" class="ghost" onclick="hintType()">💡 ใบ้</button>
+         <button id="bchk" class="primary" onclick="checkType()">ตรวจคำตอบ</button>
+       </div>`;
+    $("score").textContent = `คะแนน ${score} / ${total}`;
+    const el = $("tin"); if (el && el.focus) el.focus();
+  }
+
+  window.hintType = function () {
+    const q = cur && cur.typ; if (!q || q.done) return;
+    q.hinted = true;
+    const w = q.c.w;
+    $("thint").textContent = `${w[0]} ${"_ ".repeat(w.length - 1).trim()}  (${w.length} ตัวอักษร) · ใช้ใบ้แล้วจะไม่นับคะแนน`;
+  };
+
+  window.checkType = function () {
+    const q = cur && cur.typ; if (!q || q.done) return;
+    const input = $("tin");
+    const val = normAns(input.value);
+    if (!val) return;
+    q.done = true; total++;
+
+    const ok = q.accepted.some(a => normAns(a) === val);
+    const close = !ok && q.accepted.some(a => editDist(normAns(a), val) <= 1);
+    if (ok && !q.hinted) score++;
+
+    input.disabled = true;
+    $("bchk").disabled = true; $("bhint").disabled = true;
+
+    const msg = ok
+      ? `<div style="color:var(--ok);font-weight:600;">✓ ถูกต้อง${q.hinted ? " <span style='font-weight:400'>(ใช้ใบ้ จึงไม่นับคะแนน)</span>" : ""}</div>`
+      : `<div style="color:var(--bad);font-weight:600;">✗ ${close ? "เกือบถูก สะกดผิดนิดเดียว" : "ยังไม่ถูก"}</div>
+         <div>คุณพิมพ์: ${esc(input.value.trim())}</div>
+         <div>คำตอบ: <b style="color:var(--txt);">${q.accepted.join(" / ")}</b></div>`;
+
+    $("qbox").insertAdjacentHTML("beforeend", `
+      <div style="text-align:left; padding:14px 16px; background:var(--panel);
+                  border:1px solid var(--line); border-radius:12px; margin-top:12px;
+                  font-size:.95rem; line-height:1.7;">
+        ${msg}
+        <div style="color:var(--dim); font-size:.88rem; margin:10px 0 4px;">
+          Family ของ <b>${q.root.w}</b>:
+        </div>
+        <ul class="forms" style="margin:0; padding-left:18px; color:var(--dim); font-size:.88rem;">
+          ${familyOf(q.root).map(m => famLine(m, q.accepted.some(a => a.toLowerCase() === m.w.toLowerCase()))).join("")}
+        </ul>
+      </div>
+      <div class="row"><button class="primary" onclick="newQ()">ข้อต่อไป ▶</button></div>`);
     $("score").textContent = `คะแนน ${score} / ${total}`;
   };
 
